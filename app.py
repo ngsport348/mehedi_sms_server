@@ -1,16 +1,16 @@
 from flask import Flask, request, jsonify
-import os, json, requests
+import os, json, urllib.request, urllib.parse, urllib.error
 from datetime import datetime
 
 app = Flask(__name__)
 
 # ========================================
-# 🔴 কনফিগারেশন (আপনার দেওয়া তথ্য)
+# 🔴 কনফিগারেশন
 # ========================================
 API_KEY    = os.environ.get("API_KEY", "mySecretKey_12345")
 BOT_TOKEN  = os.environ.get("BOT_TOKEN", "9124100640:AAHNUkUNtbnXWrghO_esQBCXT2dfPfXh4u4")
 
-CHAT_ID_RAW = os.environ.get("CHAT_ID", "6818001710")
+CHAT_ID_RAW = os.environ.get("CHAT_ID", "6818001710,9253866842")
 CHAT_IDS    = [c.strip() for c in CHAT_ID_RAW.split(",") if c.strip()]
 OWNER_CHAT_IDS = set(CHAT_IDS)
 
@@ -62,7 +62,7 @@ def get_all_recipients():
     return recipients
 
 # ========================================
-# 🔔 Telegram Message Sender (Fixed with requests)
+# 🔔 Telegram Sender (urllib fixed for buttons)
 # ========================================
 def send_telegram(message, chat_id_list=None, reply_markup=None):
     if not BOT_TOKEN:
@@ -81,28 +81,40 @@ def send_telegram(message, chat_id_list=None, reply_markup=None):
                 "chat_id": chat_id,
                 "text": message,
                 "parse_mode": "HTML",
-                "disable_web_page_preview": True
+                "disable_web_page_preview": "true"
             }
+
+            # ⚠️ বাটন ঠিকমতো পাঠানোর জন্য JSON হিসেবে পাঠানো হচ্ছে
             if reply_markup:
                 payload["reply_markup"] = json.dumps(reply_markup)
-
-            # requests দিয়ে পাঠানো হচ্ছে যাতে বাটন নিখুঁতভাবে কাজ করে
-            resp = requests.post(url, json=payload, timeout=15)
-            if resp.status_code == 200:
-                print(f"✅ Telegram sent to {chat_id}")
-                any_success = True
+                data = json.dumps(payload).encode("utf-8")
+                headers = {"Content-Type": "application/json"}
             else:
-                print(f"❌ Telegram error {chat_id}: {resp.text}")
+                data = urllib.parse.urlencode(payload).encode("utf-8")
+                headers = {"Content-Type": "application/x-www-form-urlencoded"}
 
+            req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                print(f"✅ Telegram sent to {chat_id}: {resp.status}")
+                any_success = True
+
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", errors="ignore")
+            print(f"❌ Telegram HTTP error {chat_id}: {e.code} {body}")
         except Exception as e:
-            print(f"❌ Telegram exception for {chat_id}: {e}")
+            print(f"❌ Telegram error {chat_id}: {e}")
 
     return any_success
 
 def answer_callback(callback_id, text):
     try:
         url = f"https://api.telegram.org/bot{BOT_TOKEN}/answerCallbackQuery"
-        requests.post(url, json={"callback_query_id": callback_id, "text": text}, timeout=10)
+        data = urllib.parse.urlencode({
+            "callback_query_id": callback_id,
+            "text": text
+        }).encode("utf-8")
+        req = urllib.request.Request(url, data=data, method="POST")
+        urllib.request.urlopen(req, timeout=10)
     except Exception as e:
         print("answerCallback error:", e)
 
@@ -131,7 +143,6 @@ def receive_sms():
         data = request.get_json(force=True, silent=True) or {}
         data["_received_at"] = datetime.utcnow().isoformat()
 
-        # Log save
         try:
             logs = []
             if os.path.exists(LOG_FILE):
@@ -182,13 +193,13 @@ def test_telegram():
     return jsonify({"status": "ok" if ok else "error", "chat_ids": get_all_recipients()})
 
 # ========================================
-# 🤖 Telegram Webhook (Button & Command)
+# 🤖 Telegram Webhook
 # ========================================
 @app.route("/telegram-webhook", methods=["POST"])
 def telegram_webhook():
     update = request.get_json(force=True, silent=True) or {}
 
-    # ১. বাটন ক্লিক করলে (Callback Query)
+    # Button click
     if "callback_query" in update:
         cq = update["callback_query"]
         chat_id = str(cq.get("from", {}).get("id", ""))
@@ -235,13 +246,13 @@ def telegram_webhook():
 
         return jsonify({"ok": True})
 
-    # ২. মেসেজ/text handle
+    # Text message
     message = update.get("message")
     if message:
         chat_id = str(message.get("chat", {}).get("id", ""))
         text = (message.get("text") or "").strip()
 
-        # Owner /start দিলে বাটন দেখাবে
+        # Owner /start -> Buttons
         if chat_id in OWNER_CHAT_IDS and text.startswith("/start"):
             reply_markup = {
                 "inline_keyboard": [
@@ -258,7 +269,7 @@ def telegram_webhook():
             )
             return jsonify({"ok": True})
 
-        # /addaccess কমান্ড
+        # /addaccess
         if chat_id in OWNER_CHAT_IDS and text.startswith("/addaccess"):
             parts = text.split()
             if len(parts) < 3:
@@ -272,7 +283,7 @@ def telegram_webhook():
                 send_telegram(f"ℹ️ এই Chat ID (<code>{target_id}</code>) আগেই যোগ করা আছে।", chat_id_list=[chat_id])
             return jsonify({"ok": True})
 
-        # /removeaccess কমান্ড
+        # /removeaccess
         if chat_id in OWNER_CHAT_IDS and text.startswith("/removeaccess"):
             parts = text.split()
             if len(parts) < 2:
@@ -285,7 +296,7 @@ def telegram_webhook():
                 send_telegram(f"ℹ️ এই Chat ID (<code>{target_id}</code>) খুঁজে পাওয়া যায়নি।", chat_id_list=[chat_id])
             return jsonify({"ok": True})
 
-        # অন্য কেউ /start দিলে
+        # Others /start
         if text.startswith("/start"):
             send_telegram("👋 <b>Welcome!</b>\nআপনি SMS দেখতে পারবেন।", chat_id_list=[chat_id])
             return jsonify({"ok": True})
