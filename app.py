@@ -9,7 +9,7 @@ API_KEY    = os.environ.get("API_KEY", "mySecretKey_12345")
 BOT_TOKEN  = os.environ.get("BOT_TOKEN", "9124100640:AAHNUkUNtbnXWrghO_esQBCXT2dfPfXh4u4")
 CHAT_ID_RAW = os.environ.get("CHAT_ID", "6818001710,9253866842")
 CHAT_IDS    = [c.strip() for c in CHAT_ID_RAW.split(",") if c.strip()]
-OWNER_CHAT_IDS = set(6818001710)
+OWNER_CHAT_IDS = set(CHAT_IDS)
 
 ACCESS_FILE = "access_users.json"
 LOG_FILE    = "sms_log.json"
