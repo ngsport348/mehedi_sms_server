@@ -61,6 +61,14 @@ def add_access_user(chat_id, username=""):
         return True
     return False
 
+def remove_access_user(chat_id):
+    users = load_access_users()
+    new_users = [u for u in users if str(u.get("chat_id")) != str(chat_id)]
+    if len(new_users) != len(users):
+        save_access_users(new_users)
+        return True
+    return False
+
 def get_all_recipients():
     """Owner + Access user সবাই মিলিয়ে recipient list"""
     recipients = list(OWNER_CHAT_IDS)
@@ -213,6 +221,7 @@ def telegram_webhook():
         chat_id = str(cq.get("from", {}).get("id", ""))
         username = cq.get("from", {}).get("username", "") or cq.get("from", {}).get("first_name", "")
         callback_id = cq.get("id")
+        callback_data = cq.get("data", "")
 
         # শুধু Owner রা button ব্যবহার করতে পারবে
         if chat_id not in OWNER_CHAT_IDS:
@@ -227,16 +236,44 @@ def telegram_webhook():
                 print("answerCallbackQuery error:", e)
             return jsonify({"ok": True})
 
-        # Owner হলে — Access user যোগ করার নির্দেশনা পাঠাও
-        send_telegram(
-            "🔑 <b>Add Access User</b>\n\n"
-            "নিচের ফরম্যাটে মেসেজ পাঠান:\n"
-            "<code>/addaccess &lt;chat_id&gt; &lt;username&gt;</code>\n\n"
-            "উদাহরণ:\n"
-            "<code>/addaccess 123456789 john_doe</code>",
-            chat_id_list=[chat_id]
-        )
+        # ➕ Add Access User বাটন
+        if callback_data == "add_access":
+            send_telegram(
+                "🔑 <b>Add Access User</b>\n\n"
+                "নিচের ফরম্যাটে মেসেজ পাঠান:\n"
+                "<code>/addaccess &lt;chat_id&gt; &lt;username&gt;</code>\n\n"
+                "উদাহরণ:\n"
+                "<code>/addaccess 123456789 john_doe</code>",
+                chat_id_list=[chat_id]
+            )
 
+        # 📋 List Access Users বাটন
+        elif callback_data == "list_access":
+            users = load_access_users()
+            if not users:
+                text = "📋 <b>Access User List</b>\n\nকোনো Access User যোগ করা নেই।"
+            else:
+                lines = ["📋 <b>Access User List</b>\n"]
+                for i, u in enumerate(users, 1):
+                    lines.append(
+                        f"{i}. 👤 <code>{u.get('username', 'N/A')}</code>\n"
+                        f"   🆔 <code>{u.get('chat_id')}</code>"
+                    )
+                text = "\n".join(lines)
+            send_telegram(text, chat_id_list=[chat_id])
+
+        # 🗑 Remove Access User বাটন
+        elif callback_data == "remove_access":
+            send_telegram(
+                "🗑 <b>Remove Access User</b>\n\n"
+                "নিচের ফরম্যাটে মেসেজ পাঠান:\n"
+                "<code>/removeaccess &lt;chat_id&gt;</code>\n\n"
+                "উদাহরণ:\n"
+                "<code>/removeaccess 123456789</code>",
+                chat_id_list=[chat_id]
+            )
+
+        # Answer callback query
         answer_url = f"https://api.telegram.org/bot{BOT_TOKEN}/answerCallbackQuery"
         data = urllib.parse.urlencode({
             "callback_query_id": callback_id,
@@ -258,13 +295,15 @@ def telegram_webhook():
         # Owner দের কাছেই শুধু বাটন দেখাবে
         if chat_id in OWNER_CHAT_IDS and text.startswith("/start"):
             reply_markup = {
-                "inline_keyboard": [[
-                    {"text": "➕ Add Access User Name", "callback_data": "add_access"}
-                ]]
+                "inline_keyboard": [
+                    [{"text": "➕ Add Access User", "callback_data": "add_access"}],
+                    [{"text": "📋 List Access Users", "callback_data": "list_access"}],
+                    [{"text": "🗑 Remove Access User", "callback_data": "remove_access"}]
+                ]
             }
             send_telegram(
                 "👋 <b>Welcome Owner!</b>\n"
-                "SMS দেখতে ও অ্যাক্সেস ইউজার যোগ করতে নিচের বাটন ব্যবহার করুন।",
+                "SMS দেখতে ও অ্যাক্সেস ইউজার ম্যানেজ করতে নিচের বাটন ব্যবহার করুন।",
                 chat_id_list=[chat_id],
                 reply_markup=reply_markup
             )
@@ -295,6 +334,33 @@ def telegram_webhook():
             else:
                 send_telegram(
                     f"ℹ️ এই Chat ID (<code>{target_chat_id}</code>) আগেই যোগ করা আছে।",
+                    chat_id_list=[chat_id]
+                )
+            return jsonify({"ok": True})
+
+        # Access user remove করার কমান্ড (শুধু Owner)
+        if chat_id in OWNER_CHAT_IDS and text.startswith("/removeaccess"):
+            parts = text.split()
+            if len(parts) < 2:
+                send_telegram(
+                    "⚠️ ফরম্যাট ভুল।\n<code>/removeaccess &lt;chat_id&gt;</code>",
+                    chat_id_list=[chat_id]
+                )
+                return jsonify({"ok": True})
+
+            target_chat_id = parts[1]
+            removed = remove_access_user(target_chat_id)
+
+            if removed:
+                send_telegram(
+                    f"✅ <b>Access Removed</b>\n"
+                    f"🆔 Chat ID: <code>{target_chat_id}</code>\n"
+                    f"এই ইউজার আর SMS দেখতে পারবে না।",
+                    chat_id_list=[chat_id]
+                )
+            else:
+                send_telegram(
+                    f"ℹ️ এই Chat ID (<code>{target_chat_id}</code>) খুঁজে পাওয়া যায়নি।",
                     chat_id_list=[chat_id]
                 )
             return jsonify({"ok": True})
