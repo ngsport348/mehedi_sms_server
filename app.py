@@ -8,43 +8,96 @@ app = Flask(__name__)
 # 🔴 কনফিগারেশন
 # ========================================
 API_KEY    = os.environ.get("API_KEY", "mySecretKey_12345")
-BOT_TOKEN  = os.environ.get("BOT_TOKEN", "9130029394:AAHh2tCb5x313qKuwvQt7I3Ls0e6EdwMw-4")
+BOT_TOKEN  = os.environ.get("BOT_TOKEN", "9124100640:AAHNUkUNtbnXWrghO_esQBCXT2dfPfXh4u4")
 
 # CHAT_ID একাধিক হতে পারে — comma দিয়ে আলাদা করুন
-# উদাহরণ: "5971752529,1234567890,5674656565"
-CHAT_ID_RAW = os.environ.get("CHAT_ID", "5971752529,5798544187")
+CHAT_ID_RAW = os.environ.get("CHAT_ID", "6818001710,9253866842")
 CHAT_IDS    = [c.strip() for c in CHAT_ID_RAW.split(",") if c.strip()]
+
+# Owner = হার্ডকোড করা CHAT_ID গুলো
+OWNER_CHAT_IDS = set(CHAT_IDS)
+
+# Access user দের chat id সংরক্ষণ করার ফাইল
+ACCESS_FILE = "access_users.json"
 
 LOG_FILE   = "sms_log.json"
 
+# ========================================
+# 🔄 Force Update Check Endpoint
+# ========================================
+@app.route("/version", methods=["GET"])
+def app_version():
+    return jsonify({
+        "latest_version": 4,
+        "update_url": "https://github.com/x10payapps-ai/app/raw/refs/heads/main/X10_PAY_1.1.apk",
+        "force": True
+    })
+
+# ========================================
+# 📁 Access user helper
+# ========================================
+def load_access_users():
+    if os.path.exists(ACCESS_FILE):
+        try:
+            with open(ACCESS_FILE, "r") as f:
+                return json.load(f)
+        except Exception:
+            return []
+    return []
+
+def save_access_users(users):
+    with open(ACCESS_FILE, "w") as f:
+        json.dump(users, f, indent=2, ensure_ascii=False)
+
+def add_access_user(chat_id, username=""):
+    users = load_access_users()
+    if not any(str(u.get("chat_id")) == str(chat_id) for u in users):
+        users.append({
+            "chat_id": str(chat_id),
+            "username": username,
+            "added_at": datetime.utcnow().isoformat()
+        })
+        save_access_users(users)
+        return True
+    return False
+
+def get_all_recipients():
+    """Owner + Access user সবাই মিলিয়ে recipient list"""
+    recipients = list(OWNER_CHAT_IDS)
+    for u in load_access_users():
+        cid = str(u.get("chat_id", "")).strip()
+        if cid and cid not in recipients:
+            recipients.append(cid)
+    return recipients
 
 # ========================================
 # 🔔 Telegram এ message পাঠানোর helper (multi-chat)
 # ========================================
-def send_telegram(message):
-    """
-    সবগুলো CHAT_ID-তে message পাঠায়।
-    অন্তত একটি সফল হলে True রিটার্ন করে।
-    """
+def send_telegram(message, chat_id_list=None, reply_markup=None):
     if not BOT_TOKEN:
         print("❌ BOT_TOKEN সেট করা নেই")
         return False
 
-    if not CHAT_IDS:
+    targets = chat_id_list if chat_id_list else get_all_recipients()
+    if not targets:
         print("❌ কোনো CHAT_ID সেট করা নেই")
         return False
 
     url = "https://api.telegram.org/bot" + BOT_TOKEN + "/sendMessage"
     any_success = False
 
-    for chat_id in CHAT_IDS:
+    for chat_id in targets:
         try:
-            data = urllib.parse.urlencode({
+            payload = {
                 "chat_id": chat_id,
                 "text": message,
                 "parse_mode": "HTML",
                 "disable_web_page_preview": "true"
-            }).encode("utf-8")
+            }
+            if reply_markup:
+                payload["reply_markup"] = json.dumps(reply_markup)
+
+            data = urllib.parse.urlencode(payload).encode("utf-8")
 
             req = urllib.request.Request(url, data=data, method="POST")
             with urllib.request.urlopen(req, timeout=15) as resp:
@@ -59,7 +112,6 @@ def send_telegram(message):
 
     return any_success
 
-
 # ========================================
 # 🏠 Home
 # ========================================
@@ -67,14 +119,12 @@ def send_telegram(message):
 def home():
     return "SMS Receiver Server is Running ✅"
 
-
 # ========================================
 # 📩 SMS Receive Endpoint
 # ========================================
 @app.route("/sms", methods=["POST"])
 def receive_sms():
     try:
-        # API key check
         key = request.headers.get("X-API-KEY", "")
         if key != API_KEY:
             return jsonify({"status": "error", "msg": "Unauthorized"}), 401
@@ -82,7 +132,6 @@ def receive_sms():
         data = request.get_json(force=True, silent=True) or {}
         data["_received_at"] = datetime.utcnow().isoformat()
 
-        # Log to file (শেষ ৫০০টা রাখে)
         try:
             logs = []
             if os.path.exists(LOG_FILE):
@@ -94,16 +143,13 @@ def receive_sms():
         except Exception as e:
             print("Log error:", e)
 
-        # Console log
         print("📩 SMS RECEIVED:", data)
 
-        # ========================================
-        # 🔔 Telegram এ ফরম্যাট করে পাঠান
-        # ========================================
-        sms_type = data.get("type", "unknown")
-        sender   = data.get("sender", "")
-        raw      = data.get("raw", "")
-        time_str = datetime.now().strftime("%d-%m-%Y %I:%M:%S %p")
+        sms_type   = data.get("type", "unknown")
+        sender     = data.get("sender", "")
+        user_phone = data.get("user_phone", "") or "Not Set"
+        raw        = data.get("raw", "")
+        time_str   = datetime.now().strftime("%d-%m-%Y %I:%M:%S %p")
 
         if sms_type == "bKash":
             emoji, title = "💗", "bKash"
@@ -119,6 +165,7 @@ def receive_sms():
             f"━━━━━━━━━━━━━━━━━━━━\n"
             f"👤 <b>Sender ID:</b> <code>{sender}</code>\n"
             f"⏰ <b>Time:</b> {time_str}\n"
+            f"📱 <b>User Number:</b> <code>{user_phone}</code>\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
             f"📄 <b>Message:</b>\n"
             f"<code>{raw}</code>"
@@ -132,7 +179,6 @@ def receive_sms():
         print("Error:", e)
         return jsonify({"status": "error", "msg": str(e)}), 500
 
-
 # ========================================
 # 📜 Logs দেখার endpoint
 # ========================================
@@ -143,7 +189,6 @@ def get_logs():
     with open(LOG_FILE) as f:
         return jsonify(json.load(f))
 
-
 # ========================================
 # 🤖 Telegram Test endpoint (manual trigger)
 # ========================================
@@ -152,9 +197,117 @@ def test_telegram():
     ok = send_telegram("✅ Test message from SMS Receiver Server!")
     return jsonify({
         "status": "ok" if ok else "error",
-        "chat_ids": CHAT_IDS
+        "chat_ids": get_all_recipients()
     })
 
+# ========================================
+# 🔘 Telegram Webhook — Button & Access Handle
+# ========================================
+@app.route("/telegram-webhook", methods=["POST"])
+def telegram_webhook():
+    update = request.get_json(force=True, silent=True) or {}
+
+    # Button click (callback_query) handle
+    if "callback_query" in update:
+        cq = update["callback_query"]
+        chat_id = str(cq.get("from", {}).get("id", ""))
+        username = cq.get("from", {}).get("username", "") or cq.get("from", {}).get("first_name", "")
+        callback_id = cq.get("id")
+
+        # শুধু Owner রা button ব্যবহার করতে পারবে
+        if chat_id not in OWNER_CHAT_IDS:
+            answer_url = f"https://api.telegram.org/bot{BOT_TOKEN}/answerCallbackQuery"
+            data = urllib.parse.urlencode({
+                "callback_query_id": callback_id,
+                "text": "❌ শুধু Owner এই বাটন ব্যবহার করতে পারবে।"
+            }).encode("utf-8")
+            try:
+                urllib.request.urlopen(urllib.request.Request(answer_url, data=data, method="POST"), timeout=10)
+            except Exception as e:
+                print("answerCallbackQuery error:", e)
+            return jsonify({"ok": True})
+
+        # Owner হলে — Access user যোগ করার নির্দেশনা পাঠাও
+        send_telegram(
+            "🔑 <b>Add Access User</b>\n\n"
+            "নিচের ফরম্যাটে মেসেজ পাঠান:\n"
+            "<code>/addaccess &lt;chat_id&gt; &lt;username&gt;</code>\n\n"
+            "উদাহরণ:\n"
+            "<code>/addaccess 123456789 john_doe</code>",
+            chat_id_list=[chat_id]
+        )
+
+        answer_url = f"https://api.telegram.org/bot{BOT_TOKEN}/answerCallbackQuery"
+        data = urllib.parse.urlencode({
+            "callback_query_id": callback_id,
+            "text": "✅ নির্দেশনা পাঠানো হয়েছে"
+        }).encode("utf-8")
+        try:
+            urllib.request.urlopen(urllib.request.Request(answer_url, data=data, method="POST"), timeout=10)
+        except Exception as e:
+            print("answerCallbackQuery error:", e)
+
+        return jsonify({"ok": True})
+
+    # Text message handle
+    message = update.get("message")
+    if message:
+        chat_id = str(message.get("chat", {}).get("id", ""))
+        text = (message.get("text") or "").strip()
+
+        # Owner দের কাছেই শুধু বাটন দেখাবে
+        if chat_id in OWNER_CHAT_IDS and text.startswith("/start"):
+            reply_markup = {
+                "inline_keyboard": [[
+                    {"text": "➕ Add Access User Name", "callback_data": "add_access"}
+                ]]
+            }
+            send_telegram(
+                "👋 <b>Welcome Owner!</b>\n"
+                "SMS দেখতে ও অ্যাক্সেস ইউজার যোগ করতে নিচের বাটন ব্যবহার করুন।",
+                chat_id_list=[chat_id],
+                reply_markup=reply_markup
+            )
+            return jsonify({"ok": True})
+
+        # Access user যোগ করার কমান্ড (শুধু Owner)
+        if chat_id in OWNER_CHAT_IDS and text.startswith("/addaccess"):
+            parts = text.split()
+            if len(parts) < 3:
+                send_telegram(
+                    "⚠️ ফরম্যাট ভুল।\n<code>/addaccess &lt;chat_id&gt; &lt;username&gt;</code>",
+                    chat_id_list=[chat_id]
+                )
+                return jsonify({"ok": True})
+
+            target_chat_id = parts[1]
+            target_username = " ".join(parts[2:])
+            added = add_access_user(target_chat_id, target_username)
+
+            if added:
+                send_telegram(
+                    f"✅ <b>Access Granted</b>\n"
+                    f"👤 Username: <code>{target_username}</code>\n"
+                    f"🆔 Chat ID: <code>{target_chat_id}</code>\n"
+                    f"এখন থেকে এই ইউজার SMS দেখতে পাবে।",
+                    chat_id_list=[chat_id]
+                )
+            else:
+                send_telegram(
+                    f"ℹ️ এই Chat ID (<code>{target_chat_id}</code>) আগেই যোগ করা আছে।",
+                    chat_id_list=[chat_id]
+                )
+            return jsonify({"ok": True})
+
+        # Access user রা /start দিলে — শুধু welcome, বাটন নেই
+        if text.startswith("/start"):
+            send_telegram(
+                "👋 <b>Welcome!</b>\nআপনি SMS দেখতে পারবেন।",
+                chat_id_list=[chat_id]
+            )
+            return jsonify({"ok": True})
+
+    return jsonify({"ok": True})
 
 # ========================================
 # 🚀 Run
